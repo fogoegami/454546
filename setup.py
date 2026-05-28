@@ -3,8 +3,8 @@
 from distutils.core import setup
 
 pkg = 'Extensions.xtraEvent'
-setup(name='enigma2-plugin-extensions-xtraevent',
-       version='4.9',
+setup(name='enigma2-plugin-extensions-xtraevents',
+       version='5.2',
        description='Plugin to show extra events for enigma2 skins.',
        packages=[pkg],
        package_dir={pkg: 'usr'},

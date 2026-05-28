@@ -536,7 +536,8 @@ class xtra(Screen, ConfigListScreen):
 			if len(x) > 1:
 				x[1].save()
 		configfile.save()
-		self.session.openWithCallback(self.restarte2, MessageBox, _(lng.get(lang, '70')), MessageBox.TYPE_YESNO)
+		if config.plugins.xtraEvent.onoff.value:
+			self.session.openWithCallback(self.restarte2, MessageBox, _(lng.get(lang, '70')), MessageBox.TYPE_YESNO)
 
 	def restarte2(self, answer):
 		if answer:
