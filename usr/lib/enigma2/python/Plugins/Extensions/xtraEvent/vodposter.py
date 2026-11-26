@@ -71,7 +71,7 @@ def download_poster(logo, filename):
 		os.makedirs(directory, exist_ok=True)
 		tempname = None
 		try:
-			with tempfile.NamedTemporaryFile(dir=directory, suffix=".jpg", delete=False) as file:
+			with tempfile.NamedTemporaryFile(dir=directory, suffix=".tmp", delete=False) as file:
 				tempname = file.name
 				image.save(file, format="JPEG")
 			os.replace(tempname, filename)

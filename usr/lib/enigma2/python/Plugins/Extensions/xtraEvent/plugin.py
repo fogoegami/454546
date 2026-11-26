@@ -7,54 +7,45 @@
 from __future__ import absolute_import
 from Plugins.Plugin import PluginDescriptor
 from Components.config import config
-import threading
-from datetime import datetime
 from six.moves import reload_module
 from . import xtra
-from . import download
+from .scheduler import AutoDownloader
 from enigma import addFont
 from Tools.Directories import resolveFilename, SCOPE_FONTS
 
 addFont(resolveFilename(SCOPE_FONTS, "DejaVuSansCondensed-Bold.ttf"), "RegularBold", 100, 1)
 
-try:
-	if config.plugins.xtraEvent.timerMod.value == "Clock":
-		tc = config.plugins.xtraEvent.timerClock.value
-		dt = datetime.today()
-		setclk = dt.replace(day=dt.day+1, hour=tc[0], minute=tc[1], second=0, microsecond=0)
-		ds = setclk - dt
-		secs = ds.seconds + 1
-		def startDownload():
-			from . import download
-			download.downloads("").save()
+autoDownloader = None
 
-		t = threading.Timer(secs, startDownload)
-		t.start()
 
-except Exception as err:
-	with open("/tmp/xtraEvent.log", "a+") as f:
-		f.write("plugin timer clock, %s\n"%(err))
+def startDownload():
+	from . import download
+	return download.downloads(None).save()
 
-def ddwn():
-	try:
-		if config.plugins.xtraEvent.timerMod.value == "Period":
-			download.downloads("").save()
-			tmr = config.plugins.xtraEvent.timer.value
-			t = threading.Timer(3600*int(tmr), ddwn) # 1h=3600
-			t.start()
-	except Exception as err:
-		with open("/tmp/xtra_error.log", "a+") as f:
-			f.write("xtra plugin ddwn, %s\n\n"%err)
 
-try:
-	if config.plugins.xtraEvent.timerMod.value == "Period":
-		threading.Timer(30, ddwn).start()
-except Exception as err:
-	with open("/tmp/xtra_error.log", "a+") as f:
-		f.write("xtra plugin timer start, %s\n\n"%err)
+def autostart(reason, **kwargs):
+	global autoDownloader
+	if reason == 0 and kwargs.get("session") is not None and autoDownloader is None:
+		autoDownloader = AutoDownloader(startDownload)
+		autoDownloader.refresh()
+	elif reason == 1 and autoDownloader is not None:
+		autoDownloader.stop()
+		autoDownloader = None
+
+
+def refreshAutoDownload():
+	if autoDownloader is not None:
+		autoDownloader.refresh()
+
+
+def startAutomaticDownload():
+	if autoDownloader is None:
+		return False
+	return autoDownloader.run()
 
 def main(session, **kwargs):
 	try:
+		from . import download
 		reload_module(xtra)
 		reload_module(download)
 		session.open(xtra.xtra)
@@ -63,4 +54,7 @@ def main(session, **kwargs):
 		traceback.print_exc()
 
 def Plugins(**kwargs):
-	return [PluginDescriptor(name="xtraEvent {}".format(xtra.version), description="Poster, Baskdrop, Banner, Info...Etc, Support...", where = PluginDescriptor.WHERE_PLUGINMENU, icon="plugin.png", fnc=main)]
+	return [
+		PluginDescriptor(name="xtraEvent {}".format(xtra.version), description="Poster, Baskdrop, Banner, Info...Etc, Support...", where=PluginDescriptor.WHERE_PLUGINMENU, icon="plugin.png", fnc=main),
+		PluginDescriptor(where=[PluginDescriptor.WHERE_SESSIONSTART, PluginDescriptor.WHERE_AUTOSTART], fnc=autostart),
+	]

@@ -29,9 +29,18 @@ from Screens.ChoiceBox import ChoiceBox
 import shutil
 from .xtraSelectionList import xtraSelectionList, xtraSelectionEntryComponent
 from Plugins.Extensions.xtraEvent.skins.xtraSkins import *
-from threading import Timer
-from datetime import datetime
 version = "v5.2"
+
+
+def httpGet(url, **kwargs):
+	kwargs.setdefault("timeout", (5, 10))
+	return requests.get(url, **kwargs)
+
+
+def checkInternet():
+	with socket.create_connection(("8.8.8.8", 53), timeout=2):
+		pass
+
 
 pathLoc = ""
 try:
@@ -132,6 +141,7 @@ config.plugins.xtraEvent.timerMod = ConfigSelection(default="-1", choices=[
 
 config.plugins.xtraEvent.timerHour = ConfigSelectionNumber(1, 168, 1, default=1)
 config.plugins.xtraEvent.timerClock = ConfigClock(default=0)
+config.plugins.xtraEvent.lastAutoUpdate = ConfigInteger(default=0, limits=(0, 9999999999))
 
 config.plugins.xtraEvent.searchMANUELnmbr = ConfigSelectionNumber(0, 999, 1, default=1)
 config.plugins.xtraEvent.searchMANUELyear = ConfigInteger(default = 0, limits=(0, 9999))
@@ -284,11 +294,10 @@ class xtra(Screen, ConfigListScreen):
 
 	def intCheck(self):
 		try:
-			socket.setdefaulttimeout(2)
-			socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect(("8.8.8.8", 53))
+			checkInternet()
 			self['int_statu'].setText("☻")
 			return True
-		except:
+		except OSError:
 			self['int_statu'].hide()
 			self['status'].setText(lng.get(lang, '68'))
 			return False
@@ -364,7 +373,7 @@ class xtra(Screen, ConfigListScreen):
 			if config.plugins.xtraEvent.cnfg.value:
 				if config.plugins.xtraEvent.loc.value:
 					list.append(getConfigListEntry("{}".format(lng.get(lang, '3')), config.plugins.xtraEvent.loc, _(lng.get(lang, '4'))))
-					list.append(getConfigListEntry("{}".format(lng.get(lang, '76')), config.plugins.xtraEvent.rmposter, _(lng.get(lang, '77'))))
+					list.append(getConfigListEntry("{}".format(lng.get(lang, '76')), config.plugins.xtraEvent.rmposter, lng.get(lang, "83", fallback=lng.get("en", "83"))))
 				else:
 					list.append(getConfigListEntry("{}{}".format(off_color, lng.get(lang, '3')), config.plugins.xtraEvent.loc, _(lng.get(lang, '4'))))
 				list.append(getConfigListEntry(lng.get(lang, '5'), config.plugins.xtraEvent.skinSelect, _(lng.get(lang, '19'))))
@@ -385,7 +394,7 @@ class xtra(Screen, ConfigListScreen):
 				list.append(getConfigListEntry(lng.get(lang, '9'), config.plugins.xtraEvent.searchNUMBER, _(lng.get(lang, '25'))))
 				list.append(getConfigListEntry(lng.get(lang, '10'), config.plugins.xtraEvent.searchLang, _(lng.get(lang, '26'))))
 
-				list.append(getConfigListEntry(lng.get(lang, '11'), config.plugins.xtraEvent.timerMod, _(lng.get(lang, '27'))))
+				list.append(getConfigListEntry(lng.get(lang, '11'), config.plugins.xtraEvent.timerMod, lng.get(lang, "82", fallback=lng.get("en", "82"))))
 				if config.plugins.xtraEvent.timerMod.value:
 					if config.plugins.xtraEvent.timerMod.value == "Period":
 						list.append(getConfigListEntry(lng.get(lang, '46'), config.plugins.xtraEvent.timerHour, _(lng.get(lang, '67'))))
@@ -493,7 +502,7 @@ class xtra(Screen, ConfigListScreen):
 
 	def update(self):
 		try:
-			url = requests.get("https://api.github.com/repos/digiteng/xtra/releases/latest")
+			url = httpGet("https://api.github.com/repos/digiteng/xtra/releases/latest")
 			new_version = url.json()["name"]
 			if version != new_version:
 				msg = url.json()["body"]
@@ -509,12 +518,12 @@ class xtra(Screen, ConfigListScreen):
 	def instalUpdate(self, answer):
 		try:
 			if answer is True:
-				url = requests.get("https://api.github.com/repos/digiteng/xtra/releases/latest")
+				url = httpGet("https://api.github.com/repos/digiteng/xtra/releases/latest")
 				update_url = url.json()["assets"][1]["browser_download_url"]
 				up_name	 = url.json()["assets"][1]["name"]
 				up_tmp = "/tmp/{}".format(up_name)
 				if not os.path.exists(up_tmp):
-					open(up_tmp, 'wb').write(requests.get(update_url, stream=True, allow_redirects=True).content)
+					open(up_tmp, 'wb').write(httpGet(update_url, stream=True, allow_redirects=True).content)
 				if os.path.exists(up_tmp):
 					from enigma import eConsoleAppContainer
 					cmd = ("rm -rf /usr/lib/enigma2/python/Components/Converter/xtra* \
@@ -643,34 +652,18 @@ class xtra(Screen, ConfigListScreen):
 			from Plugins.Extensions.xtraEvent.skins import xtraSkins
 			from six.moves import reload_module
 			reload_module(xtraSkins)
-			for x in self["config"].list:
-				if len(x)>1:
-					x[1].save()
-				configfile.save()
-			self.close()
 		for x in self["config"].list:
 			if len(x) > 1:
 				x[1].save()
 		configfile.save()
 		try:
-			if config.plugins.xtraEvent.timerMod.value == "Clock":
-				tc = config.plugins.xtraEvent.timerClock.value
-				dt = datetime.today()
-				setclk = dt.replace(day=dt.day+1, hour=tc[0], minute=tc[1], second=0, microsecond=0)
-				ds = setclk - dt
-				secs = ds.seconds + 1
-				def startDownload():
-					from . import download
-					download.downloads("").save()
-
-				t = Timer(secs, startDownload)
-				t.start()
 			if config.plugins.xtraEvent.poster.value is False:  # norhap SET CONFIG DEFAULT AUTO.
 				config.plugins.xtraEvent.timerMod.value = "Period"
 				config.plugins.xtraEvent.timerMod.save()
 				config.plugins.xtraEvent.timerHour.value = 1
 				config.plugins.xtraEvent.timerHour.save()
 				config.plugins.xtraEvent.poster.value = True
+				config.plugins.xtraEvent.poster.save()
 				config.plugins.xtraEvent.tmdb.value = True
 				config.plugins.xtraEvent.tmdb.save()
 				config.plugins.xtraEvent.searchNUMBER.value = 1
@@ -680,6 +673,8 @@ class xtra(Screen, ConfigListScreen):
 				config.plugins.xtraEvent.searchType.value = "movie"
 				config.plugins.xtraEvent.searchType.save()
 				self.updateFinish()
+			from .plugin import refreshAutoDownload
+			refreshAutoDownload()
 			self.close()
 		except Exception as err:
 			with open("/tmp/xtraEvent.log", "a+") as f:
@@ -736,11 +731,10 @@ class manuelSearch(Screen, ConfigListScreen):
 
 	def intCheck(self):
 		try:
-			socket.setdefaulttimeout(2)
-			socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect(("8.8.8.8", 53))
+			checkInternet()
 			self['int_statu'].setText("☻")
 			return True
-		except:
+		except OSError:
 			self['int_statu'].hide()
 			self['status'].setText(lng.get(lang, '68'))
 			return False
@@ -1000,7 +994,7 @@ class manuelSearch(Screen, ConfigListScreen):
 				elif config.plugins.xtraEvent.searchType.value == "movie":
 					url += "&year={}".format(self.year)
 
-			id = requests.get(url).json()['results'][0]['id']
+			id = httpGet(url).json()['results'][0]['id']
 			url = "https://api.themoviedb.org/3/{}/{}?api_key={}&append_to_response=images".format(self.srch, int(id), tmdb_api)
 			if config.plugins.xtraEvent.searchLang.value:
 				url += "&language={}".format(lang)
@@ -1009,7 +1003,7 @@ class manuelSearch(Screen, ConfigListScreen):
 				sz = config.plugins.xtraEvent.TMDBpostersize.value
 			else:
 				sz = config.plugins.xtraEvent.TMDBbackdropsize.value
-			p1 = requests.get(url).json()
+			p1 = httpGet(url).json()
 			pb_no = p1['images'][config.plugins.xtraEvent.PB.value]
 			n = len(pb_no)
 			if n > 0:
@@ -1019,7 +1013,7 @@ class manuelSearch(Screen, ConfigListScreen):
 					if poster:
 						url_poster = "https://image.tmdb.org/t/p/{}{}".format(sz, poster)
 						dwnldFile = "{}mSearch/{}-{}-{}.jpg".format(pathLoc, self.title, config.plugins.xtraEvent.PB.value, i+1)
-						open(dwnldFile, 'wb').write(requests.get(url_poster, stream=True, allow_redirects=True).content)
+						open(dwnldFile, 'wb').write(httpGet(url_poster, stream=True, allow_redirects=True).content)
 						downloaded += 1
 						self.prgrs(downloaded, n)
 			else:
@@ -1038,7 +1032,7 @@ class manuelSearch(Screen, ConfigListScreen):
 			url = "https://thetvdb.com/api/GetSeries.php?seriesname={}".format(quote(self.title))
 			if self.year != 0:
 				url += "%20{}".format(self.year)
-			url_read = requests.get(url).text
+			url_read = httpGet(url).text
 			series_id = re.findall('<seriesid>(.*?)</seriesid>', url_read)[0]
 			if config.plugins.xtraEvent.PB.value == "posters":
 				keyType = "poster"
@@ -1046,7 +1040,7 @@ class manuelSearch(Screen, ConfigListScreen):
 				keyType = "fanart"
 			url = 'https://api.thetvdb.com/series/{}/images/query?keyType={}'.format(series_id, keyType)
 			if config.plugins.xtraEvent.searchLang.value:
-				u = requests.get(url, headers={"Accept-Language":"{}".format(lang)})
+				u = httpGet(url, headers={"Accept-Language":"{}".format(lang)})
 			try:
 				pb_no = u.json()["data"]
 				n = len(pb_no)
@@ -1062,7 +1056,7 @@ class manuelSearch(Screen, ConfigListScreen):
 						img_pb = u.json()["data"][i]['{}'.format(config.plugins.xtraEvent.TVDBbackdropsize.value)]
 					url = "https://artworks.thetvdb.com/banners/{}".format(img_pb)
 					dwnldFile = "{}mSearch/{}-{}-{}.jpg".format(pathLoc, self.title, config.plugins.xtraEvent.PB.value, i+1)
-					open(dwnldFile, 'wb').write(requests.get(url, stream=True, allow_redirects=True).content)
+					open(dwnldFile, 'wb').write(httpGet(url, stream=True, allow_redirects=True).content)
 					downloaded += 1
 					self.prgrs(downloaded, n)
 			else:
@@ -1077,7 +1071,7 @@ class manuelSearch(Screen, ConfigListScreen):
 		if config.plugins.xtraEvent.FanartSearchType.value == "tv":
 			try:
 				url_maze = "http://api.tvmaze.com/singlesearch/shows?q={}".format(quote(self.title))
-				mj = requests.get(url_maze).json()
+				mj = httpGet(url_maze).json()
 				id = (mj['externals']['thetvdb'])
 			except Exception as err:
 				with open("/tmp/xtraEvent.log", "a+") as f:
@@ -1088,14 +1082,14 @@ class manuelSearch(Screen, ConfigListScreen):
 				url = "https://api.themoviedb.org/3/search/movie?api_key={}&query={}".format(tmdb_api, quote(self.title))
 				if self.year != 0:
 					url += "&primary_release_year={}&year={}".format(self.year, self.year)
-				id = requests.get(url).json()['results'][0]['id']
+				id = httpGet(url).json()['results'][0]['id']
 			except Exception as err:
 				with open("/tmp/xtraEvent.log", "a+") as f:
 					f.write("fanart tvdb id man.search, %s, %s\n"%(self.title, err))
 		try:
 			m_type = config.plugins.xtraEvent.FanartSearchType.value
 			url_fanart = "https://webservice.fanart.tv/v3/{}/{}?api_key={}".format(m_type, id, fanart_api)
-			fjs = requests.get(url_fanart, verify=False, timeout=5).json()
+			fjs = httpGet(url_fanart, verify=False, timeout=5).json()
 			if config.plugins.xtraEvent.PB.value == "posters":
 				if config.plugins.xtraEvent.FanartSearchType.value == "tv":
 					pb_no = fjs['tvposter']
@@ -1126,7 +1120,7 @@ class manuelSearch(Screen, ConfigListScreen):
 								url = (fjs['moviebackground'][i]['url'])
 						open("/tmp/url","a+").write("%s\n"%url)
 						dwnldFile = "{}mSearch/{}-{}-{}.jpg".format(pathLoc, self.title, config.plugins.xtraEvent.PB.value, i+1)
-						open(dwnldFile, 'wb').write(requests.get(url, verify=False).content)
+						open(dwnldFile, 'wb').write(httpGet(url, verify=False).content)
 						downloaded += 1
 						self.prgrs(downloaded, n)
 						scl = 1
@@ -1152,7 +1146,7 @@ class manuelSearch(Screen, ConfigListScreen):
 		try:
 			from requests.utils import quote
 			url_find = 'https://m.imdb.com/find?q={}'.format(quote(self.title))
-			ff = requests.get(url_find).text
+			ff = httpGet(url_find).text
 			p = 'src=\"https://(.*?)._V1_UX75_CR0,0,75,109_AL_.jpg'
 			pstr = re.findall(p, ff)[0]
 			if config.plugins.xtraEvent.PB.value == "posters":
@@ -1160,7 +1154,7 @@ class manuelSearch(Screen, ConfigListScreen):
 
 				if url:
 					dwnldFile = "{}mSearch/{}-poster-1.jpg".format(pathLoc, self.title)
-					open(dwnldFile, 'wb').write(requests.get(url, stream=True, allow_redirects=True).content)
+					open(dwnldFile, 'wb').write(httpGet(url, stream=True, allow_redirects=True).content)
 					downloaded += 1
 					n = 1
 					self.prgrs(downloaded, n)
@@ -1179,7 +1173,7 @@ class manuelSearch(Screen, ConfigListScreen):
 				url += "+backdrop"
 			headers = {"User-Agent":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_4) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.97 Safari/537.36"}
 			try:
-				ff = requests.get(url, stream=True, headers=headers).text
+				ff = httpGet(url, stream=True, headers=headers).text
 				p = re.findall('ihk=\"\/th\?id=(.*?)&', ff)
 			except:
 				pass
@@ -1189,7 +1183,7 @@ class manuelSearch(Screen, ConfigListScreen):
 				try:
 					url = re.findall(',&quot;murl&quot;:&quot;(.*?)&', ff)[i]
 					dwnldFile = "{}mSearch/{}-{}-{}.jpg".format(pathLoc, self.title, config.plugins.xtraEvent.PB.value, i+1)
-					open(dwnldFile, 'wb').write(requests.get(url, stream=True, allow_redirects=True).content)
+					open(dwnldFile, 'wb').write(httpGet(url, stream=True, allow_redirects=True).content)
 					downloaded += 1
 					self.prgrs(downloaded, n)
 				except:
@@ -1207,7 +1201,7 @@ class manuelSearch(Screen, ConfigListScreen):
 				url += "+backdrop"
 			headers = {"User-Agent":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_4) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.97 Safari/537.36"}
 			try:
-				ff = requests.get(url, stream=True, headers=headers).text
+				ff = httpGet(url, stream=True, headers=headers).text
 				p = re.findall('\],\["https://(.*?)",\d+,\d+]', ff)
 			except:
 				pass
@@ -1217,7 +1211,7 @@ class manuelSearch(Screen, ConfigListScreen):
 				try:
 					url = "https://{}".format(p[i+1])
 					dwnldFile = "{}mSearch/{}-{}-{}.jpg".format(pathLoc, self.title, config.plugins.xtraEvent.PB.value, i+1)
-					open(dwnldFile, 'wb').write(requests.get(url, stream=True, allow_redirects=True).content)
+					open(dwnldFile, 'wb').write(httpGet(url, stream=True, allow_redirects=True).content)
 					downloaded += 1
 					self.prgrs(downloaded, n)
 				except:
@@ -1413,7 +1407,7 @@ class selBouquets(Screen):
 		self.session.open(download.downloads)
 
 	def withTimerDownload(self):
-		if config.plugins.xtraEvent.timerMod.value == False:
+		if config.plugins.xtraEvent.timerMod.value == "-1":
 			self.session.open(MessageBox, _(lng.get(lang, '52')), MessageBox.TYPE_INFO, timeout = 10)
 		else:
 			self.session.openWithCallback(self.restart, MessageBox, _(lng.get(lang, '47')), MessageBox.TYPE_YESNO, timeout = 20)
@@ -1424,7 +1418,11 @@ class selBouquets(Screen):
 	def restart(self, answer):
 		if answer is True:
 			configfile.save()
-			self.session.open(TryQuitMainloop, 3)
+			from .plugin import startAutomaticDownload
+			if startAutomaticDownload():
+				self.close()
+			else:
+				self.session.open(MessageBox, _("Automatic download is not available."), MessageBox.TYPE_ERROR)
 		else:
 			self.close()
 

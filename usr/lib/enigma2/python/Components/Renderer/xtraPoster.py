@@ -5,7 +5,6 @@ from __future__ import absolute_import
 from Components.Renderer.Renderer import Renderer
 from enigma import ePixmap, eEPGCache, loadJPG
 from Components.config import config
-from Components.Console import Console
 from Components.Sources.EventInfo import EventInfo
 from Plugins.Extensions.xtraEvent.vodposter import cache_path, download_poster, poster_for_service
 from twisted.internet.defer import CancelledError, Deferred
@@ -19,20 +18,37 @@ try:
 except:
 	pathLoc = ""
 
-try:
-	pathlocation = config.plugins.xtraEvent.loc.value
-	posterpath = "{}xtraEvent/poster".format(pathlocation)
-	maximumfoldersize = config.plugins.xtraEvent.rmposter.value
-	folder_size = sum([sum(map(lambda fname: os.path.getsize(os.path.join(posterpath, fname)), files)) for posterpath, folders, files in os.walk(posterpath)])
-	posters_size = "%0.f GB" % (folder_size / (1024 * 1024.0) / 1000)
+def checkPosterFolder(posterpath, maximumfoldersize):
+	folder_size = sum(os.path.getsize(os.path.join(root, name)) for root, folders, files in os.walk(posterpath) for name in files)
+	posters_size = "%.2f GB" % (folder_size / (1024 ** 3))
+	limit = int(maximumfoldersize.split()[0]) * (1024 ** 3)
+	if folder_size >= limit:
+		with os.scandir(posterpath) as entries:
+			for entry in entries:
+				if not entry.name.startswith(".") and not entry.is_dir(follow_symlinks=False):
+					try:
+						os.unlink(entry.path)
+					except OSError as error:
+						print("[xtraEvent] Cannot remove poster:", type(error).__name__)
+	return posters_size
+
+
+def posterSizeChecked(posters_size):
 	print("[xtraEvent] posters_size = %s" % posters_size)
-	deleteposter = "rm -f %s/*" % posterpath
-	if posters_size == maximumfoldersize:
-		Console().ePopen(deleteposter)
-	else:
-		print("[xtraEvent] Size of the posters is %s, not equal to %s, your chosen size." % (posters_size, maximumfoldersize))
-except:
-	pass
+
+
+def posterSizeFailed(failure):
+	print("[xtraEvent] Cannot check poster folder size:", type(failure.value).__name__)
+
+
+settings = getattr(config.plugins, "xtraEvent", None)
+size_setting = getattr(settings, "rmposter", None)
+if size_setting is not None:
+	maximumfoldersize = size_setting.value
+	if maximumfoldersize != "No":
+		posterpath = "{}xtraEvent/poster".format(pathLoc)
+		deferred = deferToThread(checkPosterFolder, posterpath, maximumfoldersize)
+		deferred.addCallbacks(posterSizeChecked, posterSizeFailed)
 
 REGEX = re.compile(
 		r'([\(\[]).*?([\)\]])|'

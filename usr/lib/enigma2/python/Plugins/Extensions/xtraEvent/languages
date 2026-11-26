@@ -1,4 +1,6 @@
 [en]
+83 = When the renderer loads, reaching the limit deletes all normal posters, but not VOD posters. One GB is 1024 MiB.
+82 = Periodic updates remember their last start. After a restart, overdue updates wait five minutes; without a history, they wait the configured interval.
 80 = VOD posters from IPToSAT
 81 = Show provider posters for VOD bouquets marked in IPToSAT.
 0 = On/Off
@@ -494,6 +496,8 @@
 78 = Télécharger ?
 
 [es]
+83 = Al cargar el renderer, si se alcanza el límite se borran todos los pósteres normales, pero no los VOD. Un GB son 1024 MiB.
+82 = Las descargas periódicas recuerdan su último inicio. Tras reiniciar, si ya corresponde una, esperan cinco minutos; sin historial, esperan el intervalo configurado.
 80 = Carátulas VOD de IPToSAT
 81 = Muestra las carátulas del proveedor para los bouquets VOD marcados en IPToSAT.
 0 = Encendido / Apagado

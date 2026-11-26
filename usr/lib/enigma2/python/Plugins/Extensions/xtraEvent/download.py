@@ -11,20 +11,22 @@ from Components.config import config
 from ServiceReference import ServiceReference
 from Screens.MessageBox import MessageBox
 import Tools.Notifications
-import requests
 from requests.utils import quote
 import os
 import re
 import json
 from PIL import Image
-import socket
 from . import xtra
 from datetime import datetime
 import time
 import threading
+import tempfile
 from Components.ProgressBar import ProgressBar
 import io
 from Plugins.Extensions.xtraEvent.skins.xtraSkins import *
+
+if "_download_lock" not in globals():
+	_download_lock = threading.Lock()
 
 if config.plugins.xtraEvent.tmdbAPI.value != "":
 	tmdb_api = config.plugins.xtraEvent.tmdbAPI.value
@@ -111,6 +113,23 @@ REGEX = re.compile(
 		r'\s(ч|ч\.|с\.|с)\s\d{1,3}.+|'
 		r'\d{1,3}(-я|-й|\sс-н).+|', re.DOTALL)
 
+
+def savePoster(response, filename):
+	response.raise_for_status()
+	data = response.content
+	with Image.open(io.BytesIO(data)) as image:
+		image.verify()
+	tempname = None
+	try:
+		with tempfile.NamedTemporaryFile(dir=os.path.dirname(filename), suffix=".tmp", delete=False) as file:
+			tempname = file.name
+			file.write(data)
+		os.replace(tempname, filename)
+	finally:
+		if tempname and os.path.exists(tempname):
+			os.unlink(tempname)
+
+
 class downloads(Screen):
 	def __init__(self, session):
 		Screen.__init__(self, session)
@@ -155,11 +174,10 @@ class downloads(Screen):
 
 	def intCheck(self):
 		try:
-			socket.setdefaulttimeout(2)
-			socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect(("8.8.8.8", 53))
+			xtra.checkInternet()
 			self['int_statu'].setText("☻")
 			return True
-		except:
+		except OSError:
 			self['int_statu'].hide()
 			self['status'].setText(lng.get(lang, '68'))
 			return False
@@ -185,53 +203,72 @@ class downloads(Screen):
 
 	def save(self):
 		if config.plugins.xtraEvent.searchMOD.value == lng.get(lang, '14'):
-			self.currentChEpgs()
-		if config.plugins.xtraEvent.searchMOD.value == lng.get(lang, '13'):
-			self.selBouquets()
+			return self.startDownload(self.currentChEpgs)
+		if config.plugins.xtraEvent.searchMOD.value in (lng.get(lang, '13'), lng.get(lang, '14a')):
+			return self.startDownload(self.selBouquets)
+		print("[xtraEvent] Unknown download search mode")
+		return False
+
+	def startDownload(self, collect):
+		if not _download_lock.acquire(False):
+			print("[xtraEvent] A download is already running")
+			return False
+		try:
+			start_new_thread(self.runDownload, (collect, _download_lock))
+		except RuntimeError as error:
+			_download_lock.release()
+			print("[xtraEvent] Cannot start download:", error)
+			return False
+		return True
+
+	def runDownload(self, collect, lock):
+		try:
+			collect()
+		finally:
+			lock.release()
 
 	def currentChEpgs(self):
-		events = None
 		import NavigationInstance
-		ref = NavigationInstance.instance.getCurrentlyPlayingServiceReference().toString()
-		events = epgcache.lookupEvent(['RIBDTW', (ref, 1, -1, -1)])
+		nav = NavigationInstance.instance
+		ref = nav and nav.getCurrentlyPlayingServiceReference()
+		if not ref:
+			print("[xtraEvent] No current service for event download")
+			return
+		events = epgcache.lookupEvent(['RIBDTW', (ref.toString(), 1, -1, -1)])
 		if events:
-			try:
-				n = config.plugins.xtraEvent.searchNUMBER.value
-				titles = []
-				for i in range(int(n)):
-					try:
-						title = events[i][4]
-						title = REGEX.sub('', title).strip()
-						titles.append(title)
-					except:
-						continue
-					if i == n:
-						break
-				self.titles = list(dict.fromkeys(titles))
-				start_new_thread(self.downloadEvents, ())
-			except Exception as err:
-				with open("/tmp/xtraEvent.log", "a+") as f:
-					f.write("currentChEpgs, %s\n"%(err))
+			n = int(config.plugins.xtraEvent.searchNUMBER.value)
+			titles = [REGEX.sub('', event[4]).strip() for event in events[:n]
+				if event and len(event) > 4 and isinstance(event[4], str)]
+			self.titles = list(dict.fromkeys(title for title in titles if title))
+			if self.titles:
+				self.downloadEvents()
+				return
+		print("[xtraEvent] No current service events to download")
 
 	def selBouquets(self):
 		if os.path.exists("{}bqts".format(pathLoc)):
 			with open("{}bqts".format(pathLoc), "r") as f:
 				refs = f.readlines()
-			nl = len(refs)
-			eventlist=[]
-			for i in range(nl):
-				ref = refs[i]
+			eventlist = []
+			n = int(config.plugins.xtraEvent.searchNUMBER.value)
+			for ref in refs:
 				try:
 					events = epgcache.lookupEvent(['RIBDTW', (ref, 1, -1, -1)])
-					n = config.plugins.xtraEvent.searchNUMBER.value
-					for i in range(int(n)):
-						title = events[i][4]
-						title = REGEX.sub('', title).strip()
-						eventlist.append(title)
-				except:
-					pass
+				except (TypeError, ValueError, RuntimeError) as error:
+					print("[xtraEvent] Cannot read bouquet events:", type(error).__name__)
+					continue
+				for event in (events or [])[:n]:
+					if event and len(event) > 4 and isinstance(event[4], str):
+						title = REGEX.sub('', event[4]).strip()
+						if title:
+							eventlist.append(title)
 			self.titles = list(dict.fromkeys(eventlist))
-			start_new_thread(self.downloadEvents, ())
+			if self.titles:
+				self.downloadEvents()
+			else:
+				print("[xtraEvent] No bouquet events to download")
+		else:
+			print("[xtraEvent] No bouquet list for event download")
 
 
 ####################################################
@@ -286,7 +323,7 @@ class downloads(Screen):
 
 					if not os.path.exists("/tmp/urlo.html"):
 						url = "https://elcinema.com/en/tvguide/"
-						urlo = requests.get(url)
+						urlo = xtra.httpGet(url)
 						urlo = urlo.text.replace('&#39;', "'").replace('&quot;', '"').replace('&amp;', 'and').replace('(', '').replace(')', '')
 						with io.open("/tmp/urlo.html", "w", encoding="utf-8") as f:
 							f.write(urlo)
@@ -308,11 +345,11 @@ class downloads(Screen):
 						self.setTitle(_("{}".format(title)))
 						if not os.path.exists(dwnldFile):
 							turl =	"https://elcinema.com/en/work/{}/".format(tid)
-							jurlo = requests.get(turl.strip(), stream=True, allow_redirects=True, headers=headers)
+							jurlo = xtra.httpGet(turl.strip(), stream=True, allow_redirects=True, headers=headers)
 							jurlo = jurlo.text.replace('&#39;', "'").replace('&quot;', '"').replace('&amp;', 'and').replace('(', '').replace(')', '')
 							# poster elcinema
 							img = re.findall('<img src="(.*?).jpg" alt=""', jurlo)[0]
-							open(dwnldFile, "wb").write(requests.get("{}.jpg".format(img), stream=True, allow_redirects=True).content)
+							open(dwnldFile, "wb").write(xtra.httpGet("{}.jpg".format(img), stream=True, allow_redirects=True).content)
 							self['info'].setText("► {}, EXTRA3, POSTER".format(title.upper()))
 							extra3_poster_downloaded += 1
 							downloaded = extra3_poster_downloaded
@@ -324,7 +361,7 @@ class downloads(Screen):
 					#info elcinema,
 					if not os.path.exists(info_files):
 						turl =	"https://elcinema.com/en/work/{}/".format(tid)
-						jurlo = requests.get(turl.strip(), stream=True, allow_redirects=True, headers=headers)
+						jurlo = xtra.httpGet(turl.strip(), stream=True, allow_redirects=True, headers=headers)
 						jurlo = jurlo.text.replace('&#39;', "'").replace('&quot;', '"').replace('&amp;', 'and').replace('(', '').replace(')', '')
 						try:
 							setime = urlor.partition('title="%s"'%title)[2].partition('</ul>')[0].strip()
@@ -464,12 +501,15 @@ class downloads(Screen):
 								if config.plugins.xtraEvent.searchLang.value == True:
 									url_tmdb += "&language={}".format(self.searchLanguage())
 								poster = ""
-								poster = requests.get(url_tmdb).json()['results'][0]['poster_path']
-								original_title = requests.get(url_tmdb).json()['results'][0]['poster_path']
+								search_response = xtra.httpGet(url_tmdb, timeout=(5, 10))
+								search_response.raise_for_status()
+								poster = search_response.json()['results'][0]['poster_path']
 								p_size = config.plugins.xtraEvent.TMDBpostersize.value
+								if not poster:
+									raise ValueError("TMDB result has no poster")
 								url = "https://image.tmdb.org/t/p/{}{}".format(p_size, poster)
-								if poster != "":
-									open(dwnldFile, 'wb').write(requests.get(url, stream=True, allow_redirects=True).content)
+								with xtra.httpGet(url, stream=True, allow_redirects=True, timeout=(5, 10)) as response:
+									savePoster(response, dwnldFile)
 								if os.path.exists(dwnldFile):
 									self['info'].setText("►  {}, TMDB, POSTER".format(title.upper()))
 									tmdb_poster_downloaded += 1
@@ -477,16 +517,6 @@ class downloads(Screen):
 									self.prgrs(downloaded, n)
 									self.showPoster(dwnldFile)
 									#continue
-									try:
-										img = Image.open(dwnldFile)
-										img.verify()
-									except Exception as err:
-										with open("/tmp/xtraEvent.log", "a+") as f:
-											f.write("deleted tmdb poster: %s.jpg\n"%title)
-										try:
-											os.remove(dwnldFile)
-										except:
-											pass
 							except Exception as err:
 								try:
 									with open("/tmp/xtraEvent.log", "a+") as f:
@@ -509,18 +539,18 @@ class downloads(Screen):
 						if not os.path.exists(dwnldFile):
 							try:
 								url_tvdb = "https://thetvdb.com/api/GetSeries.php?seriesname={}".format(quote(title))
-								url_read = requests.get(url_tvdb).text
+								url_read = xtra.httpGet(url_tvdb).text
 								series_id = re.findall('<seriesid>(.*?)</seriesid>', url_read)[0]
 								if series_id:
 									url_tvdb = "https://thetvdb.com/api/{}/series/{}/{}".format(tvdb_api, series_id, self.searchLanguage())
-									url_read = requests.get(url_tvdb).text
+									url_read = xtra.httpGet(url_tvdb).text
 									poster = ""
 									poster = re.findall('<poster>(.*?)</poster>', url_read)[0]
 									if poster != '':
 										url = "https://artworks.thetvdb.com/banners/{}".format(poster)
 										if config.plugins.xtraEvent.TVDBpostersize.value == "thumbnail":
 											url = url.replace(".jpg", "_t.jpg")
-										open(dwnldFile, 'wb').write(requests.get(url, stream=True, allow_redirects=True).content)
+										open(dwnldFile, 'wb').write(xtra.httpGet(url, stream=True, allow_redirects=True).content)
 										if os.path.exists(dwnldFile):
 											self['info'].setText("►  {}, TVDB, POSTER".format(title.upper()))
 											tvdb_poster_downloaded += 1
@@ -556,8 +586,8 @@ class downloads(Screen):
 						if not os.path.exists(dwnldFile):
 							url_maze = "http://api.tvmaze.com/search/shows?q={}".format(quote(title))
 							try:
-								url = requests.get(url_maze).json()[0]['show']['image']['medium']
-								open(dwnldFile, 'wb').write(requests.get(url, stream=True, allow_redirects=True).content)
+								url = xtra.httpGet(url_maze).json()[0]['show']['image']['medium']
+								open(dwnldFile, 'wb').write(xtra.httpGet(url, stream=True, allow_redirects=True).content)
 								if os.path.exists(dwnldFile):
 									self['info'].setText("►  {}, MAZE, POSTER".format(title.upper()))
 									maze_poster_downloaded += 1
@@ -594,7 +624,7 @@ class downloads(Screen):
 								url = None
 								srch = "multi"
 								url_tmdb = "https://api.themoviedb.org/3/search/{}?api_key={}&query={}".format(srch, tmdb_api, quote(title))
-								bnnr = requests.get(url_tmdb, verify=False).json()
+								bnnr = xtra.httpGet(url_tmdb, verify=False).json()
 								tmdb_id = (bnnr['results'][0]['id'])
 								if tmdb_id:
 									m_type = (bnnr['results'][0]['media_type'])
@@ -604,11 +634,11 @@ class downloads(Screen):
 									else:
 										mm_type = m_type
 									url_maze = "http://api.tvmaze.com/singlesearch/shows?q={}".format(quote(title))
-									mj = requests.get(url_maze, verify=False).json()
+									mj = xtra.httpGet(url_maze, verify=False).json()
 									tvdb_id = (mj['externals']['thetvdb'])
 									if tvdb_id:
 										url_fanart = "https://webservice.fanart.tv/v3/{}/{}?api_key={}".format(m_type, tvdb_id, fanart_api)
-										fjs = requests.get(url_fanart, verify=False).json()
+										fjs = xtra.httpGet(url_fanart, verify=False).json()
 										if fjs:
 											if m_type == "movies":
 												mm_type = (bnnr['results'][0]['media_type'])
@@ -619,7 +649,7 @@ class downloads(Screen):
 											elif mm_type == "movies":
 												url = fjs['movieposter'][0]['url']
 											if url:
-												open(dwnldFile, 'wb').write(requests.get(url, stream=True, allow_redirects=True, verify=False).content)
+												open(dwnldFile, 'wb').write(xtra.httpGet(url, stream=True, allow_redirects=True, verify=False).content)
 											if os.path.exists(dwnldFile):
 												self['info'].setText("►  {}, FANART, POSTER".format(title.upper()))
 												fanart_poster_downloaded += 1
@@ -647,10 +677,10 @@ class downloads(Screen):
 							try:
 								url = "http://capi.tvmovie.de/v1/broadcasts/search?q={}&page=1&rows=1".format(title.replace(" ", "+"))
 								try:
-									url = requests.get(url).json()['results'][0]['images'][0]['filepath']['android-image-320-180']
+									url = xtra.httpGet(url).json()['results'][0]['images'][0]['filepath']['android-image-320-180']
 								except:
 									pass
-								open(dwnldFile, 'wb').write(requests.get(url, stream=True, allow_redirects=True).content)
+								open(dwnldFile, 'wb').write(xtra.httpGet(url, stream=True, allow_redirects=True).content)
 								if os.path.exists(dwnldFile):
 									self['info'].setText("►  {}, EXTRA, BACKDROP".format(title.upper()))
 									extra_downloaded += 1
@@ -688,12 +718,12 @@ class downloads(Screen):
 							if config.plugins.xtraEvent.searchLang.value:
 								url_tmdb += "&language={}".format(self.searchLanguage())
 							try:
-								backdrop = requests.get(url_tmdb).json()['results'][0]['backdrop_path']
+								backdrop = xtra.httpGet(url_tmdb).json()['results'][0]['backdrop_path']
 								if backdrop:
 									backdrop_size = config.plugins.xtraEvent.TMDBbackdropsize.value
 									# backdrop_size = "w300"
 									url = "https://image.tmdb.org/t/p/{}{}".format(backdrop_size, backdrop)
-									open(dwnldFile, 'wb').write(requests.get(url, stream=True, allow_redirects=True).content)
+									open(dwnldFile, 'wb').write(xtra.httpGet(url, stream=True, allow_redirects=True).content)
 									if os.path.exists(dwnldFile):
 										self['info'].setText("►  {}, TMDB, BACKDROP".format(title.upper()))
 										tmdb_backdrop_downloaded += 1
@@ -727,17 +757,17 @@ class downloads(Screen):
 						if not os.path.exists(dwnldFile):
 							try:
 								url_tvdb = "https://thetvdb.com/api/GetSeries.php?seriesname={}".format(quote(title))
-								url_read = requests.get(url_tvdb).text
+								url_read = xtra.httpGet(url_tvdb).text
 								series_id = re.findall('<seriesid>(.*?)</seriesid>', url_read)[0]
 								if series_id:
 									url_tvdb = "https://thetvdb.com/api/{}/series/{}/{}.xml".format(tvdb_api, series_id, self.searchLanguage())
-									url_read = requests.get(url_tvdb).text
+									url_read = xtra.httpGet(url_tvdb).text
 									backdrop = re.findall('<fanart>(.*?)</fanart>', url_read)[0]
 									if backdrop:
 										url = "https://artworks.thetvdb.com/banners/{}".format(backdrop)
 										if config.plugins.xtraEvent.TVDBbackdropsize.value == "thumbnail":
 											url = url.replace(".jpg", "_t.jpg")
-										open(dwnldFile, 'wb').write(requests.get(url, stream=True, allow_redirects=True).content)
+										open(dwnldFile, 'wb').write(xtra.httpGet(url, stream=True, allow_redirects=True).content)
 										if os.path.exists(dwnldFile):
 											self['info'].setText("►  {}, TVDB, BACKDROP".format(title.upper()))
 											tvdb_backdrop_downloaded += 1
@@ -775,7 +805,7 @@ class downloads(Screen):
 									url += "+poster"
 								else:
 									url += "+backdrop"
-								ff = requests.get(url, stream=True, headers=headers).text
+								ff = xtra.httpGet(url, stream=True, headers=headers).text
 								p = ',&quot;murl&quot;:&quot;(.*?)&'
 								url = re.findall(p, ff)[0]
 							except Exception as err:
@@ -787,14 +817,14 @@ class downloads(Screen):
 										url += "+poster"
 									else:
 										url += "+backdrop"
-									ff = requests.get(url, stream=True, headers=headers).text
+									ff = xtra.httpGet(url, stream=True, headers=headers).text
 									p = re.findall('\],\["https://(.*?)",\d+,\d+]', ff)[0]
 									url = "https://{}".format(p)
 								except Exception as err:
 									with open("/tmp/xtraEvent.log", "a+") as f:
 										f.write("google-backdrop, %s, %s\n"%(title, err))
 							try:
-								open(dwnldFile, 'wb').write(requests.get(url, stream=True, allow_redirects=True).content)
+								open(dwnldFile, 'wb').write(xtra.httpGet(url, stream=True, allow_redirects=True).content)
 								if os.path.exists(dwnldFile):
 									self['info'].setText("►  {}, EXTRA2, BACKDROP".format(title.upper()))
 									extra2_downloaded += 1
@@ -832,12 +862,12 @@ class downloads(Screen):
 							try:
 								banner_img = ""
 								url = "https://thetvdb.com/api/GetSeries.php?seriesname={}".format(quote(title))
-								url = requests.get(url).text
+								url = xtra.httpGet(url).text
 								banner_img = re.findall('<banner>(.*?)</banner>', url, re.I)[0]
 								if banner_img:
 									url = "https://artworks.thetvdb.com{}".format(banner_img)
 									if url:
-										open(dwnldFile, 'wb').write(requests.get(url, stream=True, allow_redirects=True).content)
+										open(dwnldFile, 'wb').write(xtra.httpGet(url, stream=True, allow_redirects=True).content)
 										if os.path.exists(dwnldFile):
 											self['info'].setText("►  {}, TVDB, BANNER".format(title.upper()))
 											banner_downloaded += 1
@@ -876,7 +906,7 @@ class downloads(Screen):
 						if not os.path.exists(dwnldFile):
 							try:
 								url = "https://api.themoviedb.org/3/search/multi?api_key={}&query={}".format(tmdb_api, quote(title))
-								jp = requests.get(url, verify=False).json()
+								jp = xtra.httpGet(url, verify=False).json()
 								tmdb_id = (jp['results'][0]['id'])
 								print(tmdb_id)
 								if tmdb_id:
@@ -888,10 +918,10 @@ class downloads(Screen):
 										mm_type = m_type
 								if m_type == "movies":
 									url = "https://webservice.fanart.tv/v3/{}/{}?api_key={}".format(m_type, tmdb_id, fanart_api)
-									fjs = requests.get(url, verify=False, timeout=5).json()
+									fjs = xtra.httpGet(url, verify=False, timeout=5).json()
 									url = fjs["moviebanner"][0]["url"]
 									if url:
-										open(dwnldFile, 'wb').write(requests.get(url, stream=True, allow_redirects=True, verify=False, timeout=5).content)
+										open(dwnldFile, 'wb').write(xtra.httpGet(url, stream=True, allow_redirects=True, verify=False, timeout=5).content)
 										if os.path.exists(dwnldFile):
 											self['info'].setText("►  {}, FANART, BANNER".format(title.upper()))
 											banner_downloaded += 1
@@ -916,7 +946,7 @@ class downloads(Screen):
 								else:
 									try:
 										url_maze = "http://api.tvmaze.com/singlesearch/shows?q={}".format(quote(title))
-										mj = requests.get(url_maze, verify=False).json()
+										mj = xtra.httpGet(url_maze, verify=False).json()
 										tvdb_id = mj['externals']['thetvdb']
 									except Exception as err:
 										with open("/tmp/xtraEvent.log", "a+") as f:
@@ -924,14 +954,14 @@ class downloads(Screen):
 									try:
 										if tvdb_id:
 											url = "https://webservice.fanart.tv/v3/tv/{}?api_key={}".format(tvdb_id, fanart_api)
-											fjs = requests.get(url, verify=False, timeout=5).json()
+											fjs = xtra.httpGet(url, verify=False, timeout=5).json()
 											url = fjs["tvbanner"][0]["url"]
 									except Exception as err:
 										with open("/tmp/xtraEvent.log", "a+") as f:
 											f.write("fanart banner3, %s, %s\n"%(title, err))
 									try:
 										if url:
-											open(dwnldFile, 'wb').write(requests.get(url, stream=True, allow_redirects=True, verify=False).content)
+											open(dwnldFile, 'wb').write(xtra.httpGet(url, stream=True, allow_redirects=True, verify=False).content)
 											if os.path.exists(dwnldFile):
 												self['info'].setText("►  {}, FANART, BANNER".format(title.upper()))
 												banner_downloaded += 1
@@ -994,13 +1024,13 @@ class downloads(Screen):
 							try:
 								srch = config.plugins.xtraEvent.searchType.value
 								url_tmdb = "https://api.themoviedb.org/3/search/{}?api_key={}&query={}".format(srch, tmdb_api, quote(title))
-								title = requests.get(url_tmdb).json()['results'][0]['original_title']
+								title = xtra.httpGet(url_tmdb).json()['results'][0]['original_title']
 							except:
 								pass
 							for omdb_api in omdb_apis:
 								try:
 									url = "http://www.omdbapi.com/?apikey={}&t={}".format(omdb_api, title)
-									info_omdb = requests.get(url, timeout=5)
+									info_omdb = xtra.httpGet(url, timeout=5)
 									if info_omdb.status_code == 200:
 										Title = info_omdb.json()["Title"]
 										Year = info_omdb.json()["Year"]
@@ -1022,11 +1052,11 @@ class downloads(Screen):
 									pass
 
 							url_find = 'https://m.imdb.com/find?q={}'.format(title)
-							ff = requests.get(url_find).text
+							ff = xtra.httpGet(url_find).text
 							rc = re.compile('<a href="/title/(.*?)/"', re.DOTALL)
 							imdbID = rc.search(ff).group(1)
 							url= "https://m.imdb.com/title/{}/?ref_=fn_al_tt_0".format(imdbID)
-							ff = requests.get(url).text
+							ff = xtra.httpGet(url).text
 							try:
 								rtng = re.findall('"aggregateRating":{(.*?)}',ff)[0] #ratingValue":8.4
 								imdbRating = rtng.partition('ratingValue":')[2].partition('}')[0].strip()
@@ -1063,14 +1093,14 @@ class downloads(Screen):
 									srch = "multi"
 									srch = config.plugins.xtraEvent.searchType.value
 									url_tmdb = "https://api.themoviedb.org/3/search/{}?api_key={}&query={}&language={}".format(srch, tmdb_api, quote(title), self.searchLanguage())
-									Plot = requests.get(url_tmdb).json()['results'][0]['overview']
+									Plot = xtra.httpGet(url_tmdb).json()['results'][0]['overview']
 									if Plot == "":
 										url_tvdb = "https://thetvdb.com/api/GetSeries.php?seriesname={}".format(title)
-										url_read = requests.get(url_tvdb).text
+										url_read = xtra.httpGet(url_tvdb).text
 										series_id = re.findall('<seriesid>(.*?)</seriesid>', url_read)[0]
 										if series_id:
 											url_tvdb = "https://thetvdb.com/api/{}/series/{}/{}".format(tvdb_api, series_id, self.searchLanguage())
-											url_read = requests.get(url_tvdb).text
+											url_read = xtra.httpGet(url_tvdb).text
 											Plot = re.findall('<Overview>(.*?)</Overview>', url_read)[0]
 							except:
 								pass
@@ -1130,7 +1160,6 @@ class downloads(Screen):
 			Screen.show(self)
 			self.brokenImageRemove()
 			self.brokenInfoRemove()
-			self.cleanRam()
 			return
 ####################################################################################################################################
 	def prgrs(self, downloaded, n):
@@ -1192,6 +1221,8 @@ class downloads(Screen):
 		rmvd = 0
 		try:
 			for i in b:
+				if i == "vodposter":
+					continue
 				bb = "{}{}/".format(pathLoc, i)
 				fc = os.path.isdir(bb)
 				if fc != False:
@@ -1219,8 +1250,3 @@ class downloads(Screen):
 					os.remove("{}infos/{}".format(pathLoc, i))
 		except:
 			pass
-
-	def cleanRam(self):
-		os.system("echo 1 > /proc/sys/vm/drop_caches")
-		os.system("echo 2 > /proc/sys/vm/drop_caches")
-		os.system("echo 3 > /proc/sys/vm/drop_caches")
