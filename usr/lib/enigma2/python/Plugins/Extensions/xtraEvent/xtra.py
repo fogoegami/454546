@@ -104,6 +104,7 @@ epgcache = eEPGCache.getInstance()
 
 config.plugins.xtraEvent = ConfigSubsection()
 config.plugins.xtraEvent.onoff = ConfigYesNo(default = False)
+config.plugins.xtraEvent.vodPosters = ConfigYesNo(default=False)
 config.plugins.xtraEvent.skinSelect = ConfigSelection(default = "skin_1", choices = [("skin_1"), ("skin_2")])
 config.plugins.xtraEvent.skinSelectColor = ConfigSelection(default = "#3478c1", choices = [
 	("#3478c1", "Blue"),
@@ -367,6 +368,7 @@ class xtra(Screen, ConfigListScreen):
 				else:
 					list.append(getConfigListEntry("{}{}".format(off_color, lng.get(lang, '3')), config.plugins.xtraEvent.loc, _(lng.get(lang, '4'))))
 				list.append(getConfigListEntry(lng.get(lang, '5'), config.plugins.xtraEvent.skinSelect, _(lng.get(lang, '19'))))
+				list.append(getConfigListEntry(lng.get(lang, "80", fallback=lng.get("en", "80")), config.plugins.xtraEvent.vodPosters, lng.get(lang, "81", fallback=lng.get("en", "81"))))
 				if config.plugins.xtraEvent.skinSelect.value == 'skin_1':
 					list.append(getConfigListEntry("   {}".format(lng.get(lang, '69')), config.plugins.xtraEvent.skinSelectColor, _(lng.get(lang, '19'))))
 				list.append(getConfigListEntry(lng.get(lang, '6'), config.plugins.xtraEvent.opt_Images, _(lng.get(lang, '7'))))

@@ -1,4 +1,6 @@
 [en]
+80 = VOD posters from IPToSAT
+81 = Show provider posters for VOD bouquets marked in IPToSAT.
 0 = On/Off
 1 = Setup
 2 = Setup And Shutdown... Your Settings Are Valid...
@@ -492,6 +494,8 @@
 78 = Télécharger ?
 
 [es]
+80 = Carátulas VOD de IPToSAT
+81 = Muestra las carátulas del proveedor para los bouquets VOD marcados en IPToSAT.
 0 = Encendido / Apagado
 1 = ajustes
 2 = Configuración y apagado ... Sus configuraciones son válidas ...
